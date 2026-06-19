@@ -1,0 +1,24 @@
+# Build outputs
+build/
+Debug/
+Release/
+*.o
+*.obj
+*.d
+*.elf
+*.hex
+*.map
+*.lst
+*.srec
+*.log
+*.core
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+
+# IDE cache, keep ADS project files unless confirmed unnecessary
+.metadata/
