@@ -1,7 +1,7 @@
 /*
  * motor.h
  *
- *  Created on: 2025Äê2ÔÂ27ÈÕ
+ *  Created on: 2025ï¿½ï¿½2ï¿½ï¿½27ï¿½ï¿½
  *      Author: LENOVO
  */
 
@@ -9,7 +9,7 @@
 #define CODE_MOTOR_H_
 #include "zf_common_headfile.h"
 
-//////////////µç»ú±äÁ¿¶¨Òå////////////////////
+//////////////ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½////////////////////
 typedef struct motor
 {
         int target_speed;
@@ -17,17 +17,23 @@ typedef struct motor
         int encoder_speed;
         int encoder_raw;
         int32 total_encoder;
-}motor;
-//////////////////ºê¶¨Òå////////////////////////////
-#define PWM_CH1                 (ATOM2_CH1_P11_2)
-#define PWM_CH2                 (ATOM2_CH2_P11_3)
+} motor;
+//////////////////ï¿½ê¶¨ï¿½ï¿½////////////////////////////
+#define PWM_CH1 (ATOM2_CH1_P11_2)
+#define PWM_CH2 (ATOM2_CH2_P11_3)
+#define MOTOR_PWM_NEUTRAL (PWM_DUTY_MAX / 2)
+#define MOTOR_PWM_OFFSET_LIMIT (PWM_DUTY_MAX / 2)
+#define MOTOR_ENABLE_LEVEL (1)
+#define MOTOR_DISABLE_LEVEL (0)
+#define MOTOR_FORWARD_SIGN (-1)
+#define ENCODER_FORWARD_SIGN (1)
 
-//////////////// ±äÁ¿////////////////////
+//////////////// ï¿½ï¿½ï¿½ï¿½////////////////////
 extern motor motor1;
 
-/////////////////º¯Êý//////////////////////////////
+/////////////////ï¿½ï¿½ï¿½ï¿½//////////////////////////////
 void Motor_Init(void);
-void Motor_ctrl(int dianji);
+void Motor_ctrl(int duty);
 void Encoder_Init(void);
 void Encoder_Data_Get(void);
 #endif /* CODE_MOTOR_H_ */

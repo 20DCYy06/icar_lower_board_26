@@ -1,95 +1,93 @@
 /*
  * pid.c
  *
- *  Created on: 2025Äê2ÔÂ27ÈÕ
+ *  Created on: 2025ï¿½ï¿½2ï¿½ï¿½27ï¿½ï¿½
  *      Author: LENOVO
  */
 #include "pid.h"
 
-/********************»ù±¾PID²ÎÊýÉèÖÃ************************///0.5 0.04
-//PID motor_pid=PID_CREATE(2.5,0.03,0,1); //µç»úÎ»ÖÃÊ½²ÎÊý Öð·ÉHIP4082
-PID motor_pid=PID_CREATE(90,0,0,1); //µç»úÎ»ÖÃÊ½²ÎÊý Öð·ÉDRV8701
+/********************ï¿½ï¿½ï¿½ï¿½PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½************************/ // 0.5 0.04
+// PID motor_pid=PID_CREATE(2.5,0.03,0,1); //ï¿½ï¿½ï¿½Î»ï¿½ï¿½Ê½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½HIP4082
+PID motor_pid = PID_CREATE(90, 1, 20, 1); // safe bench initial value //ï¿½ï¿½ï¿½Î»ï¿½ï¿½Ê½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½DRV8701
 
-
-
-
-PID motor_Speed_pid=PID_CREATE(110,5,0,1); //µç»úËÙ¶È¿ØÖÆ²ÎÊý Öð·ÉDRV8701
-PID motor_Position_pid=PID_CREATE(0.09,0,0,1); //µç»úÎ»ÖÃ¿ØÖÆ²ÎÊý Öð·ÉDRV8701
-/*******************¶¯Ì¬PID²ÎÊýÉèÖÃ*****************************/
+PID motor_Speed_pid = PID_CREATE(90, 1, 20, 1);     // safe bench initial value //ï¿½ï¿½ï¿½ï¿½Ù¶È¿ï¿½ï¿½Æ²ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½DRV8701
+PID motor_Position_pid = PID_CREATE(0.09, 0, 0, 1); // ï¿½ï¿½ï¿½Î»ï¿½Ã¿ï¿½ï¿½Æ²ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½DRV8701
+/*******************ï¿½ï¿½Ì¬PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½*****************************/
 float Kp_base;
 float Kd_base;
 float final_mid_line;
 
-// ×Ô¶¨Òå¾ø¶ÔÖµº¯Êý
+// ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Öµï¿½ï¿½ï¿½ï¿½
 float my_abs_float(float value)
 {
     if (value < 0)
-        return -value;  // Èç¹ûÖµÊÇ¸ºÊý£¬·µ»ØÆäÏà·´Êý
+        return -value; // ï¿½ï¿½ï¿½Öµï¿½Ç¸ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½à·´ï¿½ï¿½
     else
-        return value;   // Èç¹ûÖµÊÇ·Ç¸ºÊý£¬Ö±½Ó·µ»Ø¸ÃÖµ
+        return value; // ï¿½ï¿½ï¿½Öµï¿½Ç·Ç¸ï¿½ï¿½ï¿½ï¿½ï¿½Ö±ï¿½Ó·ï¿½ï¿½Ø¸ï¿½Öµ
 }
 
-
 /*************************
-//-   PID£¨ÔöÁ¿Ê½£©£¨·Ç³£¹æ£©
-//-   PID¿ØÖÆÆ÷
-//-   Ö±Á÷µç»ú¿ØÖÆ
+//-   PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê½ï¿½ï¿½ï¿½ï¿½ï¿½Ç³ï¿½ï¿½æ£©
+//-   PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+//-   Ö±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 //-
 **************************/
-float PID_Increase(PID *PID, float NowData, float Point)//piµ÷½Ú ÏÈi ºóp
+float PID_Increase(PID *PID, float NowData, float Point) // piï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½i ï¿½ï¿½p
 {
-    PID->Error = Point - NowData; // ¼ÆËãµ±Ç°Îó²î
-    PID->Out_P = (PID->Error - PID->LastError); // ¼ÆËã±ÈÀýÏîµÄ±ä»¯Á¿
-    PID->Out_I = PID->Error; // »ý·ÖÏîµÈÓÚÎó²î£¬ÕâÀïÃ»ÓÐÊ¹ÓÃ»ý·ÖÏÞ·ù
-    // PID->Out_I = Limit_float(-pid_out_I_limit, PID->Error, pid_out_I_limit); // ÔöÁ¿Ê½PID»ý·ÖÏîÏÞÖÆ£¬·ÀÖ¹»ý·Ö±¥ºÍ
-    PID->Out_D = (PID->Error - 2 * PID->LastError + PID->PrevError); // ¼ÆËãÎ¢·ÖÏîµÄ±ä»¯Á¿
-    PID->PrevError = 0.9 * PID->LastError + 0.1 * PID->PrevError; // ¸üÐÂÉÏÒ»´ÎÎó²îµÄÖ¸ÊýÆ½»¬Öµ
-    PID->LastError = 0.9 * PID->Error + 0.1 * PID->LastError; // ¸üÐÂÉÏÒ»´ÎÎó²îµÄÖ¸ÊýÆ½»¬Öµ
-    PID->LastData = NowData; // ¸üÐÂÉÏÒ»´ÎÊý¾Ý
+    PID->Error = Point - NowData;               // ï¿½ï¿½ï¿½ãµ±Ç°ï¿½ï¿½ï¿½
+    PID->Out_P = (PID->Error - PID->LastError); // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä±ä»¯ï¿½ï¿½
+    PID->Out_I = PID->Error;                    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½î£¬ï¿½ï¿½ï¿½ï¿½Ã»ï¿½ï¿½Ê¹ï¿½Ã»ï¿½ï¿½ï¿½ï¿½Þ·ï¿½
+    // PID->Out_I = Limit_float(-pid_out_I_limit, PID->Error, pid_out_I_limit); // ï¿½ï¿½ï¿½ï¿½Ê½PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Æ£ï¿½ï¿½ï¿½Ö¹ï¿½ï¿½ï¿½Ö±ï¿½ï¿½ï¿½
+    PID->Out_D = (PID->Error - 2 * PID->LastError + PID->PrevError); // ï¿½ï¿½ï¿½ï¿½Î¢ï¿½ï¿½ï¿½ï¿½Ä±ä»¯ï¿½ï¿½
+    PID->PrevError = 0.9 * PID->LastError + 0.1 * PID->PrevError;    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ö¸ï¿½ï¿½Æ½ï¿½ï¿½Öµ
+    PID->LastError = 0.9 * PID->Error + 0.1 * PID->LastError;        // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ö¸ï¿½ï¿½Æ½ï¿½ï¿½Öµ
+    PID->LastData = NowData;                                         // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 
     return (PID->Kp * PID->Out_P + PID->Ki * PID->Out_I + PID->Kd * PID->Out_D);
 }
 
-// Î»ÖÃÊ½PID¿ØÖÆ
-float PID_Position(PID *pid, float currentData, float targetData) {
-    // ¼ÆËãµ±Ç°Îó²î
+// Î»ï¿½ï¿½Ê½PIDï¿½ï¿½ï¿½ï¿½
+float PID_Position(PID *pid, float currentData, float targetData)
+{
+    // ï¿½ï¿½ï¿½ãµ±Ç°ï¿½ï¿½ï¿½
     pid->Error = targetData - currentData;
-    // ¼ÆËã±ÈÀýÏî
+    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
     pid->Out_P = pid->Kp * pid->Error;
-    pid->Integral += pid->Error; // ÀÛ¼ÓÎó²î
+    pid->Integral += pid->Error; // ï¿½Û¼ï¿½ï¿½ï¿½ï¿½
     pid->Out_I = pid->Ki * pid->Integral;
-    // »ý·ÖÏÞ·ù´¦Àí
+    // ï¿½ï¿½ï¿½ï¿½ï¿½Þ·ï¿½ï¿½ï¿½ï¿½ï¿½
     if (pid->Out_I > 7000)
     {
         pid->Out_I = 7000;
-    } else if (pid->Out_I < -7000) {
+    }
+    else if (pid->Out_I < -7000)
+    {
         pid->Out_I = -7000;
     }
 
-    // ¼ÆËãÎ¢·ÖÏî
+    // ï¿½ï¿½ï¿½ï¿½Î¢ï¿½ï¿½ï¿½ï¿½
     pid->Out_D = pid->Kd * (pid->Error - pid->LastError);
 
-    // ¸üÐÂÉÏÒ»´ÎÎó²î
+    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½
     pid->LastError = pid->Error;
 
-    // ¸üÐÂÉÏÒ»´ÎÊý¾Ý
+    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
     pid->LastData = currentData;
 
-
-    // ¼ÆËãPIDÊä³ö
+    // ï¿½ï¿½ï¿½ï¿½PIDï¿½ï¿½ï¿½
     float output = pid->Out_P + pid->Out_I + pid->Out_D;
 
     return output;
 }
 //
-//float PID_Position1(PID *pid, float currentData, float targetData) {
-//    // ¼ÆËãµ±Ç°Îó²î
+// float PID_Position1(PID *pid, float currentData, float targetData) {
+//    // ï¿½ï¿½ï¿½ãµ±Ç°ï¿½ï¿½ï¿½
 //    pid->Error = targetData - currentData;
-//    // ¼ÆËã±ÈÀýÏî
+//    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 //    pid->Out_P = pid->Kp * pid->Error;
-//    pid->Integral += pid->Error; // ÀÛ¼ÓÎó²î
+//    pid->Integral += pid->Error; // ï¿½Û¼ï¿½ï¿½ï¿½ï¿½
 //    pid->Out_I = pid->Ki * pid->Integral;
-//    // »ý·ÖÏÞ·ù´¦Àí
+//    // ï¿½ï¿½ï¿½ï¿½ï¿½Þ·ï¿½ï¿½ï¿½ï¿½ï¿½
 //    if (pid->Out_I > 200)
 //    {
 //        pid->Out_I = 200;
@@ -97,61 +95,60 @@ float PID_Position(PID *pid, float currentData, float targetData) {
 //        pid->Out_I = -200;
 //    }
 //
-//    // ¼ÆËãÎ¢·ÖÏî
+//    // ï¿½ï¿½ï¿½ï¿½Î¢ï¿½ï¿½ï¿½ï¿½
 //    pid->Out_D = pid->Kd * (pid->Error - pid->LastError);
 //
-//    // ¸üÐÂÉÏÒ»´ÎÎó²î
+//    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½
 //    pid->LastError = pid->Error;
 //
-//    // ¸üÐÂÉÏÒ»´ÎÊý¾Ý
+//    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 //    pid->LastData = currentData;
 //
 //
-//    // ¼ÆËãPIDÊä³ö
+//    // ï¿½ï¿½ï¿½ï¿½PIDï¿½ï¿½ï¿½
 //    float output = pid->Out_P + pid->Out_I + pid->Out_D;
 //
 //    return output;
 //}
 
-
-// Bang-Bang¿ØÖÆº¯Êý
-//float bangBangControl(float e, float epsilon, float Umax) {
+// Bang-Bangï¿½ï¿½ï¿½Æºï¿½ï¿½ï¿½
+// float bangBangControl(float e, float epsilon, float Umax) {
 //    if (e > epsilon) {
 //        return Umax;
 //    } else if (e < -epsilon) {
 //        return -Umax;
 //    } else {
-//        return 0; // µ±Îó²îÔÚ¿ª¹ØÃæÄÚÊ±£¬Êä³öÎª0
+//        return 0; // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ú¿ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½ï¿½Îª0
 //    }
 //}
-//// Bang-Bang-PID´®¼¶¿ØÖÆº¯Êý
-//float bangBangPIDControl(PID *pid, float currentData, float targetData, float epsilon, float Umax) {
-//    float e = targetData - currentData; // ¼ÆËãÎó²î
-//    float bangBangOutput = bangBangControl(e, epsilon, Umax); // Bang-Bang¿ØÖÆÊä³ö
+//// Bang-Bang-PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Æºï¿½ï¿½ï¿½
+// float bangBangPIDControl(PID *pid, float currentData, float targetData, float epsilon, float Umax) {
+//     float e = targetData - currentData; // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+//     float bangBangOutput = bangBangControl(e, epsilon, Umax); // Bang-Bangï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 //
-//    if (my_abs_float(e) > epsilon) {
-//        return bangBangOutput; // µ±Îó²î´óÓÚ¿ª¹ØÃæÊ±£¬²ÉÓÃBang-Bang¿ØÖÆ
-//    } else {
-//        return PID_Position(pid, currentData, targetData); // µ±Îó²îÐ¡ÓÚ¿ª¹ØÃæÊ±£¬²ÉÓÃPID¿ØÖÆ
-//    }
-//}
+//     if (my_abs_float(e) > epsilon) {
+//         return bangBangOutput; // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ú¿ï¿½ï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Bang-Bangï¿½ï¿½ï¿½ï¿½
+//     } else {
+//         return PID_Position(pid, currentData, targetData); // ï¿½ï¿½ï¿½ï¿½ï¿½Ð¡ï¿½Ú¿ï¿½ï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½PIDï¿½ï¿½ï¿½ï¿½
+//     }
+// }
 //
 //
 //
 //
 //
 ////bangbang_control
-//// ¶¨ÒåBang-Bang-PID´®¼¶¿ØÖÆº¯Êý
-//double bangBangPIDControl(double e, double epsilon, double Umax, double Uset, double Kp, double Ki, double Kd, double prevError, double dt) {
-//    double pidOutput;
+//// ï¿½ï¿½ï¿½ï¿½Bang-Bang-PIDï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Æºï¿½ï¿½ï¿½
+// double bangBangPIDControl(double e, double epsilon, double Umax, double Uset, double Kp, double Ki, double Kd, double prevError, double dt) {
+//     double pidOutput;
 //
-//    if (e > epsilon) {
-//        pidOutput = Umax;
-//    } else if (e < -epsilon) {
-//        pidOutput = -Umax;
-//    } else {
-//        pidOutput = pidControl(e, Kp, Ki, Kd, prevError, dt);
-//    }
+//     if (e > epsilon) {
+//         pidOutput = Umax;
+//     } else if (e < -epsilon) {
+//         pidOutput = -Umax;
+//     } else {
+//         pidOutput = pidControl(e, Kp, Ki, Kd, prevError, dt);
+//     }
 //
-//    return pidOutput;
-//}
+//     return pidOutput;
+// }

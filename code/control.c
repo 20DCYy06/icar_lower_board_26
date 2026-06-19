@@ -1,7 +1,7 @@
 /*
  * control.c
  *
- *  Created on: 2025Äê2ÔÂ27ÈÕ
+ *  Created on: 2025å¹´2æœˆ27æ—¥
  *      Author: LENOVO
  */
 #include "control.h"
@@ -10,98 +10,153 @@ extern PID motor_pid;
 extern PID motor_Position_pid;
 extern PID motor_Speed_pid;
 
+#define MOTOR_DUTY_STEP_PER_10MS 30
 
+static int motor_duty_ramped = 0;
 
 /******************************************************************
- º¯Êı¹¦ÄÜ£ºÏŞÖÆÕûÊıÖµÔÚÖ¸¶¨·¶Î§ÄÚ
- º¯ÊıÃû³Æ£ºint Limit_int(int min, int value, int max)
- ÊäÈë²ÎÊı£º×îĞ¡Öµ min£¬ÒªÏŞÖÆµÄÖµ value£¬×î´óÖµ max
- Êä³ö²ÎÊı£ºÏŞÖÆ·¶Î§ÄÚµÄÖµ
- ±¸×¢£º
+ å‡½æ•°åŠŸèƒ½ï¼šé™åˆ¶æµ®ç‚¹å€¼åœ¨æŒ‡å®šèŒƒå›´å†…
+ å‡½æ•°åç§°ï¼šfloat Limit_float(float min, float value, float max)
+ è¾“å…¥å‚æ•°ï¼šæœ€å°å€¼ minï¼Œè¦é™åˆ¶çš„å€¼ valueï¼Œæœ€å¤§å€¼ max
+ è¾“å‡ºå‚æ•°ï¼šé™åˆ¶èŒƒå›´å†…çš„å€¼
  ******************************************************************/
 float Limit_float(float min, float value, float max)
 {
-    // Èç¹ûvalueĞ¡ÓÚ×îĞ¡Öµ£¬Ôò·µ»Ø×îĞ¡Öµ
     if (value < min)
     {
         return min;
     }
-    // Èç¹ûvalue´óÓÚ×î´óÖµ£¬Ôò·µ»Ø×î´óÖµ
     else if (value > max)
     {
         return max;
     }
-    // Èç¹ûvalueÔÚ·¶Î§ÄÚ£¬Ôò·µ»Øvalue±¾Éí
     else
     {
         return value;
     }
 }
 
-/******************************************************************
- º¯Êı¹¦ÄÜ£ºµç»ú±Õ»·¿ØÖÆ
- º¯ÊıÃû³Æ£ºvoid Motor_Control(int Speed)
- ÊäÈë²ÎÊı£º±àÂëÆ÷²âËÙÖµ
- Êä³ö²ÎÊı£º
- ±¸×¢£º±àÂëÆ÷²âËÙÖµ
- ******************************************************************/
-void Motor_Control(int speed)
+static void PID_Clear(PID *pid)
 {
-    float temp;
-    motor1.target_speed = speed;
-    temp = PID_Position(&motor_pid, (float)motor1.encoder_speed, (float)motor1.target_speed);
-    motor1.duty =((int) Limit_float(-Motor_limit,temp,Motor_limit));
-    Motor_ctrl(motor1.duty);
+    pid->Out_P = 0;
+    pid->Out_I = 0;
+    pid->Out_D = 0;
+    pid->Integral = 0;
+    pid->PrevError = 0;
+    pid->LastError = 0;
+    pid->Error = 0;
+    pid->LastData = 0;
 }
 
-
-
-//void Motor_Speed_Control(int speed)
-//{
-//    float temp;
-//    motor1.target_speed = speed;
-//    temp = PID_Position(&motor_Speed_pid, (float)motor1.encoder_speed, (float)motor1.target_speed);
-//
-//    motor1.duty =((int) Limit_float(-Motor_limit,temp,Motor_limit));
-//    Motor_ctrl(motor1.duty);
-//}
-
-void Motor_Speed_Control(int speed)
+static int ramp_int(int current, int target, int step)
 {
-    float temp;
-    motor1.target_speed = speed;
-
-    // »ı·ÖÇåÁã²Ù×÷£ºµ±Ä¿±êËÙ¶È±ä»¯½Ï´óÊ±ÇåÁã»ı·ÖÏî£¬·ÀÖ¹»ı·Ö±¥ºÍ
-    static int prev_target_speed = 0;  // ±£´æÉÏÒ»´ÎÄ¿±êËÙ¶È
-    #define SPEED_CHANGE_THRESHOLD 90  // Ä¿±êËÙ¶È±ä»¯ãĞÖµ£¨¸ù¾İÊµ¼ÊĞèÇóµ÷Õû£©
-    if(abs(speed - prev_target_speed) > SPEED_CHANGE_THRESHOLD)
+    if (target > current + step)
     {
-        motor_Speed_pid.Integral = 0;  // ÖØÖÃ»ı·ÖÏî
+        return current + step;
     }
-    prev_target_speed = speed;  // ¸üĞÂ±£´æµÄÄ¿±êËÙ¶ÈÖµ
+    if (target < current - step)
+    {
+        return current - step;
+    }
+    return target;
+}
 
-    temp = PID_Position(&motor_Speed_pid, (float)motor1.encoder_speed, (float)motor1.target_speed);
-    motor1.duty =((int) Limit_float(-Motor_limit,temp,Motor_limit));
+static int Motor_Duty_Ramp(int target_duty)
+{
+    int ctrl_output;
+
+    ctrl_output = ramp_int(motor_duty_ramped, target_duty, MOTOR_DUTY_STEP_PER_10MS);
+    motor_duty_ramped = ctrl_output;
+
+    return ctrl_output;
+}
+
+void Motor_Stop(void)
+{
+    motor1.target_speed = 0;
+    motor1.duty = 0;
+    motor_duty_ramped = 0;
+    PID_Clear(&motor_pid);
+    PID_Clear(&motor_Speed_pid);
+    Motor_ctrl(0);
+}
+
+/******************************************************************
+ å‡½æ•°åŠŸèƒ½ï¼šç”µæœºé€Ÿåº¦é—­ç¯æ§åˆ¶
+ å‡½æ•°åç§°ï¼švoid Motor_Control(int target_speed)
+ è¾“å…¥å‚æ•°ï¼šç›®æ ‡é€Ÿåº¦ï¼Œ0åœè½¦ï¼Œæ­£æ•°æ­£å‘ï¼Œè´Ÿæ•°åå‘
+ è¾“å‡ºå‚æ•°ï¼šæ— 
+ å¤‡æ³¨ï¼šPIDè¯¯å·®ä¸º target_speed - encoder_speed
+ ******************************************************************/
+void Motor_Control(int target_speed)
+{
+    float pid_out;
+    float out;
+    int ctrl_output;
+
+    if (target_speed == 0)
+    {
+        Motor_Stop();
+        return;
+    }
+
+    motor1.target_speed = target_speed;
+
+    pid_out = PID_Position(&motor_pid,
+                           (float)motor1.encoder_speed,
+                           (float)motor1.target_speed);
+    out = pid_out;
+
+    ctrl_output = (int)Limit_float(-Motor_limit, out, Motor_limit);
+    motor1.duty = Motor_Duty_Ramp(ctrl_output);
     Motor_ctrl(motor1.duty);
 }
 
+/******************************************************************
+ å‡½æ•°åŠŸèƒ½ï¼šä½ç½®ç¯ä½¿ç”¨çš„é€Ÿåº¦é—­ç¯æ§åˆ¶
+ å‡½æ•°åç§°ï¼švoid Motor_Speed_Control(int target_speed)
+ è¾“å…¥å‚æ•°ï¼šç›®æ ‡é€Ÿåº¦ï¼Œ0åœè½¦ï¼Œæ­£æ•°æ­£å‘ï¼Œè´Ÿæ•°åå‘
+ è¾“å‡ºå‚æ•°ï¼šæ— 
+ å¤‡æ³¨ï¼šä¿ç•™ç»™ Motor_Position_Control è°ƒç”¨ï¼Œä¸ä½¿ç”¨å¼ºåˆ¶å¯åŠ¨çŠ¶æ€æœº
+ ******************************************************************/
+void Motor_Speed_Control(int target_speed)
+{
+    float pid_out;
+    float out;
+    int ctrl_output;
 
+    if (target_speed == 0)
+    {
+        Motor_Stop();
+        return;
+    }
 
+    motor1.target_speed = target_speed;
+
+    pid_out = PID_Position(&motor_Speed_pid,
+                           (float)motor1.encoder_speed,
+                           (float)motor1.target_speed);
+    out = pid_out;
+
+    ctrl_output = (int)Limit_float(-Motor_limit, out, Motor_limit);
+    motor1.duty = Motor_Duty_Ramp(ctrl_output);
+    Motor_ctrl(motor1.duty);
+}
+
+/******************************************************************
+ å‡½æ•°åŠŸèƒ½ï¼šç”µæœºä½ç½®æ§åˆ¶
+ å‡½æ•°åç§°ï¼švoid Motor_Position_Control(int Position)
+ è¾“å…¥å‚æ•°ï¼šç›®æ ‡ä½ç½®
+ è¾“å‡ºå‚æ•°ï¼šæ— 
+ å¤‡æ³¨ï¼štotal_encoder åœ¨ Encoder_Data_Get() ä¸­æ›´æ–°
+ ******************************************************************/
 void Motor_Position_Control(int Position)
 {
     float temp;
-    int Speed;
-    motor1.total_encoder += motor1.encoder_speed;
-    temp = PID_Position(&motor_Position_pid, (float)motor1.total_encoder, Position);
-    Speed =((int) Limit_float(-Speed_limit,temp,Speed_limit));
-    Motor_Speed_Control(Speed);
+    int speed;
+
+    temp = PID_Position(&motor_Position_pid, (float)motor1.total_encoder, (float)Position);
+    speed = (int)Limit_float(-Speed_limit, temp, Speed_limit);
+
+    Motor_Speed_Control(speed);
 }
-
-
-
-
-
-
-
-
-

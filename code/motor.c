@@ -12,40 +12,31 @@ extern float lucheng;
 //DRV8701
 void Motor_Init(void)
 {
-    gpio_init(P11_3, GPO, 1, GPO_PUSH_PULL);
-    pwm_init(PWM_CH1, 17000, 0);//11.2
-
-
-//    gpio_init(P11_2, GPO, 1, GPO_PUSH_PULL);
-//    pwm_init(PWM_CH2, 17000, 0);//11.2
-
-
+    gpio_init(P11_3, GPO, MOTOR_DISABLE_LEVEL, GPO_PUSH_PULL);
+    pwm_init(PWM_CH1, 17000, MOTOR_PWM_NEUTRAL);
+    Motor_ctrl(0);
 }
 /******************************************************************
- 函数功能：DRV8701电机速度pwm设置
- 函数名称：void Motor_ctrl(int dianji)
- 输入参数：速度值
- 输出参数：
- 备注：1000代表百分之5占空比
+ Motor output control for 50% neutral bidirectional PWM.
+ Motor_ctrl(0) keeps PWM at 50%, Motor_ctrl(+duty) raises PWM above 50%,
+ Motor_ctrl(-duty) lowers PWM below 50%. Direction is adjusted only by
+ MOTOR_FORWARD_SIGN.
  ******************************************************************/
-void Motor_ctrl(int dianji)
+void Motor_ctrl(int duty)
 {
-    dianji = -dianji;
+    int output = duty * MOTOR_FORWARD_SIGN;
+    int pwm_duty;
 
-    if(dianji > 0)                                                           // 反转
-    {
-        //pwm_set_duty(PWM_CH1, 0);                   // DIR输出高电平
-        gpio_set_level(P11_3, 1);
-        pwm_set_duty(PWM_CH1, dianji);                   // 计算占空比
-    }
-    else                                                                    // 正转
-    {
-        //pwm_set_duty(PWM_CH2, 0);
-        gpio_set_level(P11_3, 0);// DIR输出低电平
-        pwm_set_duty(PWM_CH1, -dianji);                // 计算占空比
-    }
+    if (output > MOTOR_PWM_OFFSET_LIMIT)
+        output = MOTOR_PWM_OFFSET_LIMIT;
+    else if (output < -MOTOR_PWM_OFFSET_LIMIT)
+        output = -MOTOR_PWM_OFFSET_LIMIT;
+
+    pwm_duty = MOTOR_PWM_NEUTRAL + output;
+
+    gpio_set_level(P11_3, MOTOR_ENABLE_LEVEL);
+    pwm_set_duty(PWM_CH1, (uint32)pwm_duty);
 }
-
 
 
 //void Motor_Set_RSpeed(int pwm)
@@ -83,11 +74,15 @@ void Encoder_Init(void)
  ******************************************************************/
 void Encoder_Data_Get(void)
 {
-    motor1.encoder_raw = encoder_get_count(TIM5_ENCODER);
-    //抗微分扰动
-    motor1.encoder_speed = motor1.encoder_speed*0.2+motor1.encoder_raw*0.8;
-    motor1.total_encoder+=motor1.encoder_raw;
-    lucheng = motor1.total_encoder*0.02 ;
+    int raw = encoder_get_count(TIM5_ENCODER);
+
+    raw *= ENCODER_FORWARD_SIGN;
+
+    motor1.encoder_raw = raw;
+    motor1.encoder_speed = (int)(motor1.encoder_speed * 0.2f + motor1.encoder_raw * 0.8f);
+    motor1.total_encoder += motor1.encoder_raw;
+    lucheng = motor1.total_encoder * 0.02f;
+
     encoder_clear_count(TIM5_ENCODER);
 }
 

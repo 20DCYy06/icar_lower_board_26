@@ -1,5 +1,6 @@
 #include "isr_config.h"
 #include "zf_common_headfile.h"
+#include "control.h"
 #include "isr.h"
 #include "time.h"
 #pragma section all "cpu0_dsram"
@@ -30,7 +31,7 @@ pwm_channel_enum channel_list[2] = {PWM_CH1, PWM_CH2};
 // 上位机UART协议（对齐 include/com/uart.hpp）
 #define USB_FRAME_HEAD (0x42)
 #define USB_FRAME_LENMIN (4)
-#define USB_FRAME_LENMAX (12)
+#define USB_FRAME_LENMAX (20)
 #define USB_ADDR_HEART (0)
 #define USB_ADDR_CARCTRL (1)
 #define USB_ADDR_BUZZER (4)
@@ -44,18 +45,25 @@ pwm_channel_enum channel_list[2] = {PWM_CH1, PWM_CH2};
 
 // 下位机实际舵机PWM，后续换车/换舵机只调这里
 #define SERVO_PWM_MIN (6300)
-#define SERVO_PWM_MID (8950)
+#define SERVO_PWM_MID (8925)
 #define SERVO_PWM_MAX (11500)
 
-// 电机原始速度映射：上位机0速映射到实测停车点
-#define SPEED_RAW_STOP (-110)
-#define SPEED_RAW_FORWARD_MAX (-10)
-#define SPEED_RAW_BACK_MAX (-210)
+// 电机速度闭环目标：0为停车，正数为车轮正向，负数为车轮反向
+#define SPEED_RAW_STOP (0)
+#define SPEED_RAW_MAX (100)
 #define SPEED_RAW_SCALE (100.0f)
+#define SPEED_TARGET_SIGN (1.0f)
+#define SPEED_STEP_PER_10MS (5)
 
 #define COMM_TIMEOUT_MS (500)
 #define TELEMETRY_PERIOD_MS (100)
 #define KEY_DEBOUNCE_MS (25)
+
+#define STALL_TARGET_TH (30)
+#define STALL_ENCODER_TH (3)
+#define STALL_DUTY_TH (1200)
+#define STALL_COUNT_LIMIT (30) // 30 * 10ms = 300ms
+#define COMM_ERROR_STALL (3)
 
 typedef enum
 {
@@ -87,6 +95,7 @@ uint8 data_len;
 // static int j = 0;
 extern motor motor1;
 static volatile int speed = SPEED_RAW_STOP;
+static volatile int speed_target_ramped = SPEED_RAW_STOP;
 bool keystate = 0;
 float lucheng = 0;
 int Position = 0;
@@ -96,6 +105,8 @@ static uint32 last_telemetry_ms = 0;
 static volatile uint8 comm_state = COMM_IDLE;
 static volatile uint8 comm_error = 0;
 static volatile uint8 buzzer_request = 0;
+static volatile uint8 motor_fault = 0;
+static uint16 stall_count = 0;
 int now_position = 0;
 bool location_count = false;
 // 速度控制变量
@@ -112,6 +123,11 @@ static int limit_int(int value, int min, int max)
     if (value > max)
         return max;
     return value;
+}
+
+static int abs_int(int value)
+{
+    return value < 0 ? -value : value;
 }
 
 static uint16 map_upper_servo_to_pwm(uint16 upper_servo)
@@ -143,8 +159,17 @@ static int map_upper_speed_to_raw(float upper_speed)
     if (upper_speed > -0.001f && upper_speed < 0.001f)
         return SPEED_RAW_STOP;
 
-    raw = SPEED_RAW_STOP + (int)(upper_speed * SPEED_RAW_SCALE);
-    return limit_int(raw, SPEED_RAW_BACK_MAX, SPEED_RAW_FORWARD_MAX);
+    raw = (int)(upper_speed * SPEED_RAW_SCALE * SPEED_TARGET_SIGN);
+    return limit_int(raw, -SPEED_RAW_MAX, SPEED_RAW_MAX);
+}
+
+static int ramp_to_target(int current, int target)
+{
+    if (target > current + SPEED_STEP_PER_10MS)
+        return current + SPEED_STEP_PER_10MS;
+    if (target < current - SPEED_STEP_PER_10MS)
+        return current - SPEED_STEP_PER_10MS;
+    return target;
 }
 
 static uint8 checksum_sum(uint8 *buff, uint8 length_without_checksum)
@@ -173,6 +198,43 @@ static void buzzer_start(uint8 sound)
     buzzer_request = sound;
 }
 
+static void motor_fault_clear(void)
+{
+    motor_fault = 0;
+    stall_count = 0;
+    speed = SPEED_RAW_STOP;
+    speed_target_ramped = SPEED_RAW_STOP;
+    comm_error = 0;
+    Motor_Stop();
+}
+
+static void motor_stall_guard_update(void)
+{
+    if (abs_int(motor1.target_speed) > STALL_TARGET_TH &&
+        abs_int(motor1.encoder_speed) < STALL_ENCODER_TH &&
+        abs_int(motor1.duty) > STALL_DUTY_TH)
+    {
+        if (stall_count < STALL_COUNT_LIMIT)
+            stall_count++;
+
+        if (stall_count >= STALL_COUNT_LIMIT)
+        {
+            motor_fault = 1;
+            stall_count = 0;
+            speed = SPEED_RAW_STOP;
+            speed_target_ramped = SPEED_RAW_STOP;
+            servo_target = SERVO_PWM_MID;
+            comm_error = COMM_ERROR_STALL;
+            Motor_Stop();
+            buzzer_start(2);
+        }
+    }
+    else
+    {
+        stall_count = 0;
+    }
+}
+
 static void buzzer_update(void)
 {
     static uint8 active = 0;
@@ -199,17 +261,17 @@ static void buzzer_update(void)
             break;
         case 2: // BUZZER_WARNNING
             remaining_on_count = 2;
-            on_ms = 800;
-            off_ms = 800;
+            on_ms = 400;
+            off_ms = 400;
             break;
         case 3: // BUZZER_FINISH
-            remaining_on_count = 1;
-            on_ms = 1500;
-            off_ms = 1200;
+            remaining_on_count = 3;
+            on_ms = 300;
+            off_ms = 300;
             break;
         case 4: // BUZZER_DING
             remaining_on_count = 0;
-            on_ms = 500;
+            on_ms = 50;
             off_ms = 500;
             break;
         case 5: // BUZZER_START
@@ -290,24 +352,35 @@ static void key_update(void)
 
 static void send_telemetry(void)
 {
-    uint8 buff[12];
-    int16_t speed_send = (int16_t)speed;
+    uint8 buff[20];
+    int16_t target_send = (int16_t)limit_int(motor1.target_speed, -32768, 32767);
+    int16_t encoder_send = (int16_t)limit_int(motor1.encoder_speed, -32768, 32767);
+    int16_t encoder_raw_send = (int16_t)limit_int(motor1.encoder_raw, -32768, 32767);
     int16_t duty_send = (int16_t)limit_int(motor1.duty, -32768, 32767);
+    int32_t total_send = (int32_t)motor1.total_encoder;
 
     buff[0] = USB_FRAME_HEAD;
     buff[1] = USB_ADDR_TELEMETRY;
-    buff[2] = 12;
-    buff[3] = (uint8)(speed_send & 0xFF);
-    buff[4] = (uint8)((speed_send >> 8) & 0xFF);
-    buff[5] = (uint8)(servo_target & 0xFF);
-    buff[6] = (uint8)((servo_target >> 8) & 0xFF);
-    buff[7] = (uint8)(duty_send & 0xFF);
-    buff[8] = (uint8)((duty_send >> 8) & 0xFF);
-    buff[9] = comm_state;
-    buff[10] = comm_error;
-    buff[11] = checksum_sum(buff, 11);
+    buff[2] = 20;
+    buff[3] = (uint8)(target_send & 0xFF);
+    buff[4] = (uint8)((target_send >> 8) & 0xFF);
+    buff[5] = (uint8)(encoder_send & 0xFF);
+    buff[6] = (uint8)((encoder_send >> 8) & 0xFF);
+    buff[7] = (uint8)(encoder_raw_send & 0xFF);
+    buff[8] = (uint8)((encoder_raw_send >> 8) & 0xFF);
+    buff[9] = (uint8)(duty_send & 0xFF);
+    buff[10] = (uint8)((duty_send >> 8) & 0xFF);
+    buff[11] = (uint8)(servo_target & 0xFF);
+    buff[12] = (uint8)((servo_target >> 8) & 0xFF);
+    buff[13] = (uint8)(total_send & 0xFF);
+    buff[14] = (uint8)((total_send >> 8) & 0xFF);
+    buff[15] = (uint8)((total_send >> 16) & 0xFF);
+    buff[16] = (uint8)((total_send >> 24) & 0xFF);
+    buff[17] = comm_state;
+    buff[18] = comm_error;
+    buff[19] = checksum_sum(buff, 19);
 
-    uart_write_buffer(UART_0, buff, 12);
+    uart_write_buffer(UART_INDEX, buff, 20);
 }
 
 static void communication_guard_update(void)
@@ -315,7 +388,9 @@ static void communication_guard_update(void)
     if ((uint32)(system_ms - last_drive_ms) > COMM_TIMEOUT_MS)
     {
         speed = SPEED_RAW_STOP;
+        speed_target_ramped = SPEED_RAW_STOP;
         servo_target = SERVO_PWM_MID;
+        Motor_Stop();
         if (comm_state == COMM_RUNNING)
             buzzer_start(2);
         comm_state = COMM_LOST;
@@ -492,7 +567,7 @@ void uart_rx_interrupt_handler(void)
             rx_expected = rx_buff[2];
             if (rx_expected < USB_FRAME_LENMIN || rx_expected > USB_FRAME_LENMAX)
             {
-                comm_error = 1;
+                comm_error = motor_fault ? COMM_ERROR_STALL : 1;
                 rx_index = 0;
                 return;
             }
@@ -506,7 +581,10 @@ void uart_rx_interrupt_handler(void)
                 switch (rx_buff[1])
                 {
                 case USB_ADDR_HEART:
-                    comm_error = 0;
+                    if (motor_fault)
+                        comm_error = COMM_ERROR_STALL;
+                    else
+                        comm_error = 0;
                     break;
 
                 case USB_ADDR_CARCTRL:
@@ -514,17 +592,41 @@ void uart_rx_interrupt_handler(void)
                     {
                         float_bytes_t speed_u;
                         uint16_bytes_t servo_u;
+                        int parsed_speed;
+                        uint16 parsed_servo;
                         uint8 i;
                         for (i = 0; i < 4; i++)
                             speed_u.bytes[i] = rx_buff[i + 3];
                         servo_u.bytes[0] = rx_buff[7];
                         servo_u.bytes[1] = rx_buff[8];
 
-                        speed = map_upper_speed_to_raw(speed_u.value);
-                        servo_target = map_upper_servo_to_pwm(servo_u.value);
+                        parsed_speed = map_upper_speed_to_raw(speed_u.value);
+                        parsed_servo = map_upper_servo_to_pwm(servo_u.value);
                         last_drive_ms = system_ms;
                         comm_state = COMM_RUNNING;
-                        comm_error = 0;
+
+                        if (motor_fault)
+                        {
+                            if (parsed_speed == SPEED_RAW_STOP)
+                            {
+                                motor_fault_clear();
+                                servo_target = parsed_servo;
+                            }
+                            else
+                            {
+                                speed = SPEED_RAW_STOP;
+                                speed_target_ramped = SPEED_RAW_STOP;
+                                servo_target = SERVO_PWM_MID;
+                                comm_error = COMM_ERROR_STALL;
+                                Motor_Stop();
+                            }
+                        }
+                        else
+                        {
+                            speed = parsed_speed;
+                            servo_target = parsed_servo;
+                            comm_error = 0;
+                        }
                     }
                     break;
 
@@ -532,7 +634,7 @@ void uart_rx_interrupt_handler(void)
                     if (rx_expected == 5)
                     {
                         buzzer_start(rx_buff[3]);
-                        comm_error = 0;
+                        comm_error = motor_fault ? COMM_ERROR_STALL : 0;
                     }
                     break;
 
@@ -542,7 +644,7 @@ void uart_rx_interrupt_handler(void)
             }
             else
             {
-                comm_error = 2;
+                comm_error = motor_fault ? COMM_ERROR_STALL : 2;
             }
 
             rx_index = 0;
@@ -563,31 +665,41 @@ IFX_INTERRUPT(cc60_pit_ch0_isr, 0, CCU6_0_CH0_ISR_PRIORITY)
 
     Encoder_Data_Get();
 
-    //    //倒车逻辑
-    if (speed > 1500 && speed != 3000 && speed != 5000)
+    if (motor_fault)
     {
-        speed = (1500 - speed);
+        speed = SPEED_RAW_STOP;
+        speed_target_ramped = SPEED_RAW_STOP;
+        servo_target = SERVO_PWM_MID;
+        comm_error = COMM_ERROR_STALL;
+        Motor_Stop();
+        return;
     }
 
     // 速度执行
-    if (speed != 0 && speed != 3000 && speed != 5000)
+    if (speed == SPEED_RAW_STOP)
     {
-        Motor_Control(speed);
-        location_count = false;
-    }
-    else if (speed == 0 && sp_count < 20)
-    {
-        Motor_Control(-60);
-        sp_count++;
-    }
-    else if (speed == 0 && sp_count >= 20)
-    {
+        speed_target_ramped = SPEED_RAW_STOP;
+        Motor_Stop();
+        sp_count = 0;
         temp_sp = motor1.total_encoder;
-        Motor_Control(0);
+        location_count = false;
+        location_count1 = false;
+    }
+    else if (speed != 3000 && speed != 5000)
+    {
+        speed_target_ramped = ramp_to_target(speed_target_ramped, speed);
+
+        if (speed_target_ramped == SPEED_RAW_STOP)
+            Motor_Stop();
+        else
+            Motor_Control(speed_target_ramped);
+
+        location_count = false;
     }
 
     if (speed == 3000)
     {
+        speed_target_ramped = SPEED_RAW_STOP;
         if (!location_count)
         {
             now_position = motor1.total_encoder;
@@ -597,6 +709,7 @@ IFX_INTERRUPT(cc60_pit_ch0_isr, 0, CCU6_0_CH0_ISR_PRIORITY)
     }
     else if (speed == 5000)
     {
+        speed_target_ramped = SPEED_RAW_STOP;
         if (!location_count1)
         {
             now1_position = motor1.total_encoder;
@@ -604,6 +717,8 @@ IFX_INTERRUPT(cc60_pit_ch0_isr, 0, CCU6_0_CH0_ISR_PRIORITY)
         }
         Motor_Position_Control(now_position);
     }
+
+    motor_stall_guard_update();
     //  Motor_Speed_Control(speed);
     // Motor_Position_Control(Position);
 }
